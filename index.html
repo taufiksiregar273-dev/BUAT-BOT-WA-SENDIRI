@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WhatsApp Bot Payment Builder</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #f0f2f5;
+            margin: 0;
+            padding: 20px;
+        }
+        .container {
+            background-color: #ffffff;
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+            max-width: 400px;
+            margin: auto;
+        }
+        h2 {
+            text-align: center;
+            color: #128C7E;
+        }
+        label {
+            font-weight: bold;
+            display: block;
+            margin-top: 15px;
+            font-size: 14px;
+        }
+        input[type="text"], input[type="number"], input[type="file"] {
+            width: 100%;
+            padding: 10px;
+            margin-top: 5px;
+            border: 1px solid #ccc;
+            border-radius: 5px;
+            box-sizing: border-box;
+            font-size: 14px;
+        }
+        button {
+            width: 100%;
+            padding: 15px;
+            background-color: #128C7E;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            font-size: 16px;
+            font-weight: bold;
+            margin-top: 25px;
+            cursor: pointer;
+        }
+        button:active {
+            background-color: #075E54;
+        }
+        .note {
+            font-size: 12px;
+            color: #555;
+            margin-top: 5px;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>Bot Payment Builder</h2>
+    
+    <label>Nomor Telepon Bot (Untuk Pairing Code)</label>
+    <input type="number" id="botPhone" placeholder="Contoh: 6281234567890">
+    <div class="note">Gunakan awalan 62, tanpa tanda + atau spasi.</div>
+
+    <label>Nomor Telepon Owner</label>
+    <input type="number" id="ownerPhone" placeholder="Contoh: 6289876543210">
+
+    <label>Nama Menu Payment</label>
+    <input type="text" id="menuName" placeholder="Contoh: .pay atau !qris">
+
+    <label>Upload Gambar QRIS</label>
+    <input type="file" id="qrisFile" accept="image/jpeg, image/png">
+
+    <button onclick="buildBot()">Build & Download ZIP</button>
+</div>
+
+<script>
+    async function buildBot() {
+        const botPhone = document.getElementById('botPhone').value;
+        const ownerPhone = document.getElementById('ownerPhone').value;
+        const menuName = document.getElementById('menuName').value;
+        const qrisFileInput = document.getElementById('qrisFile');
+
+        if (!botPhone || !ownerPhone || !menuName || qrisFileInput.files.length === 0) {
+            alert('Harap isi semua kolom dan upload gambar QRIS!');
+            return;
+        }
+
+        const zip = new JSZip();
+
+        // 1. Buat file package.json
+        const packageJson = {
+            "name": "wa-bot-payment",
+            "version": "1.0.0",
+            "description": "Bot WA Payment by Builder",
+            "main": "index.js",
+            "scripts": {
+                "start": "node index.js"
+            },
+            "dependencies": {
+                "@whiskeysockets/baileys": "latest",
+                "pino": "^8.11.0"
+            }
+        };
+        zip.file("package.json", JSON.stringify(packageJson, null, 2));
+
+        // 2. Buat file index.js (Logic Bot)
+        const indexJs = `
+const { default: makeWASocket, useMultiFileAuthState } = require('@whiskeysockets/baileys');
+const pino = require('pino');
+const fs = require('fs');
+
+const ownerNumber = '${ownerPhone}@s.whatsapp.net';
+const botNumber = '${botPhone}';
+const menuTrigger = '${menuName}';
+
+async function connectToWhatsApp () {
+    const { state, saveCreds } = await useMultiFileAuthState('auth_info_baileys')
+    const sock = makeWASocket({
+        auth: state,
+        printQRInTerminal: false,
+        logger: pino({ level: 'silent' }),
+        browser: ['Ubuntu', 'Chrome', '20.0.04']
+    })
+
+    if (!sock.authState.creds.registered) {
+        setTimeout(async () => {
+            try {
+                let code = await sock.requestPairingCode(botNumber);
+                console.log('\\n========================================');
+                console.log('KODE PAIRING KAMU: ' + code);
+                console.log('Masukkan kode ini di WhatsApp -> Perangkat Tautkan');
+                console.log('========================================\\n');
+            } catch (err) {
+                console.log('Gagal meminta pairing code. Pastikan nomor benar.');
+            }
+        }, 3000);
+    }
+
+    sock.ev.on('creds.update', saveCreds);
+
+    sock.ev.on('messages.upsert', async m => {
+        const msg = m.messages[0];
+        if (!msg.message || msg.key.fromMe) return;
+        
+        const text = msg.message.conversation || msg.message.extendedTextMessage?.text || "";
+        const sender = msg.key.remoteJid;
+
+        // Fitur Menu Payment
+        if (text.toLowerCase() === menuTrigger.toLowerCase()) {
+            await sock.sendMessage(sender, {
+                image: fs.readFileSync('./qris.jpg'),
+                caption: 'Halo!\\nSilakan lakukan pembayaran dengan melakukan scan pada QRIS di atas.\\n\\nJika sudah, harap konfirmasi ke Owner.'
+            });
+        }
+        
+        // Fitur Owner Command (Contoh: .addowner)
+        if (text.startsWith('.addowner') && sender === ownerNumber) {
+            await sock.sendMessage(sender, { text: 'Fitur tambah owner berhasil diakses oleh Owner Utama!' });
+            // Logic database untuk add owner bisa ditambahkan di sini
+        }
+    });
+
+    sock.ev.on('connection.update', (update) => {
+        const { connection, lastDisconnect } = update;
+        if(connection === 'close') {
+            console.log('Koneksi terputus, mencoba menghubungkan kembali...');
+            connectToWhatsApp();
+        } else if(connection === 'open') {
+            console.log('Bot berhasil terhubung ke WhatsApp!');
+        }
+    });
+}
+connectToWhatsApp();
+`;
+        zip.file("index.js", indexJs);
+
+        // 3. Masukkan gambar QRIS ke dalam ZIP
+        const file = qrisFileInput.files[0];
+        const arrayBuffer = await file.arrayBuffer();
+        // Simpan dengan nama default 'qris.jpg' agar terbaca oleh script
+        zip.file("qris.jpg", arrayBuffer);
+
+        // 4. Proses ZIP dan Download
+        zip.generateAsync({type:"blob"}).then(function(content) {
+            saveAs(content, "bot-payment-source.zip");
+            alert('File ZIP Bot berhasil dibuat! Silakan ekstrak di server/Termux kamu.');
+        });
+    }
+</script>
+
+</body>
+</html>
